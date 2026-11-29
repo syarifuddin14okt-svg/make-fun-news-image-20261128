@@ -1,454 +1,316 @@
-#!/usr/bin/env python3
-"""The World Today - Saturday, 28 November 2026.
-
-A pure-stdlib Python program that draws a one-page newspaper front page
-summing up the world news of Saturday 28 November 2026 and writes it as a
-1024x1024 PNG to $MAKEFUN_OUTPUT_DIR/entry.png (default /output).
-
-Everything is hand-rolled: a pixel buffer, a small 5x7 bitmap font, simple
-scene drawing and a minimal PNG encoder. No network, no third-party code,
-no clock, no randomness: two runs write byte-identical files.
+"""Draw a one-page newspaper front page summing up world news of
+Saturday 28 November 2026. Everything is drawn in code with Pillow;
+no network, no external files, no randomness, so two runs are
+byte-identical. Writes entry.png (1024x1024) into the output dir.
 """
 
+import math
 import os
-import struct
-import zlib
 
-W = 1024
-H = 1024
+from PIL import Image, ImageDraw, ImageFont
 
-PAPER = (246, 241, 227)
+W, H = 1024, 1024
+
+PAPER = (246, 239, 221)
 INK = (26, 26, 26)
-RED = (164, 30, 34)
-BLUE = (31, 78, 121)
-SKY = (188, 214, 232)
-SUN = (242, 196, 66)
-GROUND = (96, 104, 64)
-GREY = (120, 120, 118)
-DARKGREY = (70, 70, 70)
-ORANGE = (232, 120, 30)
-WHITE = (255, 255, 255)
-LIGHTGREY = (210, 210, 205)
-BRICK = (178, 92, 62)
+NAVY = (22, 35, 63)
+NAVY_LIGHT = (38, 58, 96)
+RED = (179, 38, 30)
+GOLD = (201, 162, 39)
+GREY = (90, 86, 76)
+LINE = (180, 172, 150)
+SKY_TOP = (58, 74, 110)
+SKY_BOT = (214, 164, 110)
+BURST = (242, 140, 40)
+BURST_CORE = (255, 205, 80)
 
-# ---------------------------------------------------------------------------
-# 5x7 bitmap font. Each glyph is 7 rows of 5 characters; '#' is ink.
-# ---------------------------------------------------------------------------
-FONT = {
-    "A": (".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"),
-    "B": ("####.", "#...#", "#...#", "####.", "#...#", "#...#", "####."),
-    "C": (".####", "#....", "#....", "#....", "#....", "#...#", ".###."),
-    "D": ("####.", "#...#", "#...#", "#...#", "#...#", "#...#", "####."),
-    "E": ("#####", "#....", "#....", "####.", "#....", "#....", "#####"),
-    "F": ("#####", "#....", "#....", "####.", "#....", "#....", "#...."),
-    "G": (".####", "#....", "#....", "#.###", "#...#", "#...#", ".###."),
-    "H": ("#...#", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"),
-    "I": (".###.", "..#..", "..#..", "..#..", "..#..", "..#..", ".###."),
-    "J": ("..###", "...#.", "...#.", "...#.", "...#.", "#..#.", ".##.."),
-    "K": ("#...#", "#..#.", "#.#..", "##...", "#.#..", "#..#.", "#...#"),
-    "L": ("#....", "#....", "#....", "#....", "#....", "#....", "#####"),
-    "M": ("#...#", "##.##", "#.#.#", "#.#.#", "#...#", "#...#", "#...#"),
-    "N": ("#...#", "##..#", "#.#.#", "#..##", "#...#", "#...#", "#...#"),
-    "O": (".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."),
-    "P": ("####.", "#...#", "#...#", "####.", "#....", "#....", "#...."),
-    "Q": (".###.", "#...#", "#...#", "#...#", "#.#.#", "#..#.", ".##.#"),
-    "R": ("####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#"),
-    "S": (".####", "#....", "#....", ".###.", "....#", "....#", "####."),
-    "T": ("#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#.."),
-    "U": ("#...#", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."),
-    "V": ("#...#", "#...#", "#...#", "#...#", "#...#", ".#.#.", "..#.."),
-    "W": ("#...#", "#...#", "#...#", "#.#.#", "#.#.#", "#.#.#", ".#.#."),
-    "X": ("#...#", "#...#", ".#.#.", "..#..", ".#.#.", "#...#", "#...#"),
-    "Y": ("#...#", "#...#", ".#.#.", "..#..", "..#..", "..#..", "..#.."),
-    "Z": ("#####", "....#", "...#.", "..#..", ".#...", "#....", "#####"),
-    "0": (".###.", "#...#", "#..##", "#.#.#", "##..#", "#...#", ".###."),
-    "1": ("..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###."),
-    "2": (".###.", "#...#", "....#", "..##.", ".#...", "#....", "#####"),
-    "3": ("#####", "...#.", "..#..", "...#.", "....#", "#...#", ".###."),
-    "4": ("...#.", "..##.", ".#.#.", "#..#.", "#####", "...#.", "...#."),
-    "5": ("#####", "#....", "####.", "....#", "....#", "#...#", ".###."),
-    "6": ("..##.", ".#...", "#....", "####.", "#...#", "#...#", ".###."),
-    "7": ("#####", "....#", "...#.", "..#..", ".#...", ".#...", ".#..."),
-    "8": (".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###."),
-    "9": (".###.", "#...#", "#...#", ".####", "....#", "...#.", ".##.."),
-    " ": (".....", ".....", ".....", ".....", ".....", ".....", "....."),
-    ".": (".....", ".....", ".....", ".....", ".....", ".##..", ".##.."),
-    ",": (".....", ".....", ".....", ".....", ".##..", "..#..", ".#..."),
-    "-": (".....", ".....", ".....", ".###.", ".....", ".....", "....."),
-    ":": (".....", ".##..", ".##..", ".....", ".##..", ".##..", "....."),
-    ";": (".....", ".##..", ".##..", ".....", ".##..", "..#..", ".#..."),
-    "!": ("..#..", "..#..", "..#..", "..#..", "..#..", ".....", "..#.."),
-    "?": (".###.", "#...#", "....#", "..##.", "..#..", ".....", "..#.."),
-    "(": ("...#.", "..#..", ".#...", ".#...", ".#...", "..#..", "...#."),
-    ")": (".#...", "..#..", "...#.", "...#.", "...#.", "..#..", ".#..."),
-    "&": (".##..", "#..#.", "#.#..", ".#...", "#.#.#", "#..#.", ".##.#"),
-    "/": ("....#", "...#.", "...#.", "..#..", ".#...", ".#...", "#...."),
-    "%": ("##..#", "##.#.", "....#", "...#.", "..#..", ".#.##", "#..##"),
-    "+": (".....", "..#..", "..#..", "#####", "..#..", "..#..", "....."),
-    "=": (".....", ".....", "#####", ".....", "#####", ".....", "....."),
-    '"': (".#.#.", ".#.#.", ".#.#.", ".....", ".....", ".....", "....."),
-    "'": ("..#..", "..#..", ".#...", ".....", ".....", ".....", "....."),
-    "$": ("..#..", ".####", "#.#..", ".###.", "..#.#", "####.", "..#.."),
-    "*": (".....", "..#..", "#.#.#", ".###.", "#.#.#", "..#..", "....."),
-    "•": (".....", ".....", ".##..", ".##..", ".##..", ".....", "....."),
-    "_": (".....", ".....", ".....", ".....", ".....", ".....", "#####"),
-}
-
-# Normalise curly quotes and dashes to the glyphs we have.
-TRANSLATE = str.maketrans({
-    "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
-    "\u2013": "-", "\u2014": "-", "\u00b7": "•",
-})
+FONT_DIR = "/usr/share/fonts/truetype/dejavu"
 
 
-def normalise(text):
-    return text.translate(TRANSLATE).upper()
+def font(name, size):
+    return ImageFont.truetype(os.path.join(FONT_DIR, name), size)
 
 
-# ---------------------------------------------------------------------------
-# Canvas: an RGB pixel buffer with simple drawing primitives.
-# ---------------------------------------------------------------------------
-class Canvas:
-    def __init__(self, width, height, background):
-        self.w = width
-        self.h = height
-        self.pix = bytearray(width * height * 3)
-        self.fill_rect(0, 0, width, height, background)
+SERIF_BIG = font("DejaVuSerif-Bold.ttf", 64)
+SERIF_HEAD = font("DejaVuSerif-Bold.ttf", 34)
+SERIF_CARD = font("DejaVuSerif-Bold.ttf", 22)
+SERIF_MID = font("DejaVuSerif-Bold.ttf", 25)
+SANS = font("DejaVuSans.ttf", 17)
+SANS_SMALL = font("DejaVuSans.ttf", 15)
+SANS_BOLD = font("DejaVuSans-Bold.ttf", 16)
+SANS_BOLD_SM = font("DejaVuSans-Bold.ttf", 13)
+KICKER = font("DejaVuSans-Bold.ttf", 14)
+CAPTION = font("DejaVuSans.ttf", 13)
+TICKER = font("DejaVuSans-Bold.ttf", 16)
 
-    def set_pixel(self, x, y, colour):
-        if 0 <= x < self.w and 0 <= y < self.h:
-            i = (y * self.w + x) * 3
-            self.pix[i] = colour[0]
-            self.pix[i + 1] = colour[1]
-            self.pix[i + 2] = colour[2]
 
-    def fill_rect(self, x, y, w, h, colour):
-        x0 = max(0, x)
-        y0 = max(0, y)
-        x1 = min(self.w, x + w)
-        y1 = min(self.h, y + h)
-        r, g, b = colour
-        for yy in range(y0, y1):
-            base = (yy * self.w + x0) * 3
-            for xx in range(x0, x1):
-                i = base + (xx - x0) * 3
-                self.pix[i] = r
-                self.pix[i + 1] = g
-                self.pix[i + 2] = b
-
-    def rect(self, x, y, w, h, colour, thickness=1):
-        self.fill_rect(x, y, w, thickness, colour)
-        self.fill_rect(x, y + h - thickness, w, thickness, colour)
-        self.fill_rect(x, y, thickness, h, colour)
-        self.fill_rect(x + w - thickness, y, thickness, h, colour)
-
-    def hline(self, x0, x1, y, colour, thickness=1):
-        self.fill_rect(x0, y, x1 - x0, thickness, colour)
-
-    def vline(self, x, y0, y1, colour, thickness=1):
-        self.fill_rect(x, y0, thickness, y1 - y0, colour)
-
-    def line(self, x0, y0, x1, y1, colour):
-        dx = abs(x1 - x0)
-        dy = -abs(y1 - y0)
-        sx = 1 if x0 < x1 else -1
-        sy = 1 if y0 < y1 else -1
-        err = dx + dy
-        x, y = x0, y0
-        while True:
-            self.set_pixel(x, y, colour)
-            if x == x1 and y == y1:
-                break
-            e2 = 2 * err
-            if e2 >= dy:
-                err += dy
-                x += sx
-            if e2 <= dx:
-                err += dx
-                y += sy
-
-    def filled_circle(self, cx, cy, r, colour):
-        for yy in range(cy - r, cy + r + 1):
-            dx = int((r * r - (yy - cy) * (yy - cy)) ** 0.5)
-            self.fill_rect(cx - dx, yy, 2 * dx + 1, 1, colour)
-
-    def filled_ellipse(self, cx, cy, rx, ry, colour):
-        for yy in range(cy - ry, cy + ry + 1):
-            t = 1.0 - ((yy - cy) / ry) ** 2
-            if t < 0:
-                continue
-            dx = int(rx * (t ** 0.5))
-            self.fill_rect(cx - dx, yy, 2 * dx + 1, 1, colour)
-
-    def filled_triangle(self, x0, y0, x1, y1, x2, y2, colour):
-        # Simple scanline fill for a triangle.
-        ys = sorted(((x0, y0), (x1, y1), (x2, y2)), key=lambda p: p[1])
-        (ax, ay), (bx, by), (cx, cy) = ys
-        if ay == cy:
-            return
-        for y in range(ay, cy + 1):
-            if y < by:
-                t1 = (y - ay) / (by - ay) if by != ay else 0.0
-                xa = ax + (bx - ax) * t1
+def wrap(draw, text, fnt, max_w):
+    """Greedy word wrap returning a list of lines that fit max_w."""
+    lines = []
+    for chunk in text.split("\n"):
+        words = chunk.split()
+        if not words:
+            lines.append("")
+            continue
+        cur = words[0]
+        for word in words[1:]:
+            trial = cur + " " + word
+            if draw.textlength(trial, font=fnt) <= max_w:
+                cur = trial
             else:
-                t1 = (y - by) / (cy - by) if cy != by else 0.0
-                xa = bx + (cx - bx) * t1
-            t2 = (y - ay) / (cy - ay)
-            xb = ax + (cx - ax) * t2
-            lo, hi = (int(xa), int(xb)) if xa < xb else (int(xb), int(xa))
-            self.fill_rect(lo, y, hi - lo + 1, 1, colour)
-
-    # -- text ---------------------------------------------------------------
-    def text_width(self, text, scale):
-        return len(normalise(text)) * 6 * scale - scale
-
-    def draw_text(self, text, x, y, scale, colour, bold=False):
-        text = normalise(text)
-        cx = x
-        for ch in text:
-            glyph = FONT.get(ch, FONT[" "])
-            for row in range(7):
-                bits = glyph[row]
-                for col in range(5):
-                    if bits[col] == "#":
-                        px = cx + col * scale
-                        py = y + row * scale
-                        self.fill_rect(px, py, scale, scale, colour)
-                        if bold:
-                            self.fill_rect(px + scale, py, 1, scale, colour)
-            cx += 6 * scale
-        return cx
-
-    def draw_text_centred(self, text, cx, y, scale, colour, bold=False):
-        w = self.text_width(text, scale)
-        self.draw_text(text, cx - w // 2, y, scale, colour, bold)
-
-    def wrap(self, text, max_width, scale):
-        """Greedy word wrap; returns a list of lines."""
-        words = normalise(text).split(" ")
-        lines = []
-        current = ""
-        for word in words:
-            trial = word if not current else current + " " + word
-            if self.text_width(trial, scale) <= max_width or not current:
-                current = trial
-            else:
-                lines.append(current)
-                current = word
-        if current:
-            lines.append(current)
-        return lines
-
-    def draw_paragraph(self, text, x, y, max_width, scale, colour,
-                       line_height=None, bold=False):
-        if line_height is None:
-            line_height = 8 * scale
-        lines = self.wrap(text, max_width, scale)
-        for i, line in enumerate(lines):
-            self.draw_text(line, x, y + i * line_height, scale, colour, bold)
-        return len(lines)
+                lines.append(cur)
+                cur = word
+        lines.append(cur)
+    return lines
 
 
-# ---------------------------------------------------------------------------
-# Minimal PNG encoder (RGB, 8-bit, no interlace). Deterministic: fixed
-# filter (none) and fixed zlib level, no ancillary chunks, no timestamps.
-# ---------------------------------------------------------------------------
-def _chunk(kind, data):
-    out = struct.pack(">I", len(data)) + kind + data
-    out += struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
-    return out
+def para(draw, x, y, text, fnt, max_w, leading, color=INK):
+    for line in wrap(draw, text, fnt, max_w):
+        draw.text((x, y), line, font=fnt, fill=color)
+        y += leading
+    return y
 
 
-def encode_png(canvas):
-    ihdr = struct.pack(">IIBBBBB", canvas.w, canvas.h, 8, 2, 0, 0, 0)
-    raw = bytearray()
-    stride = canvas.w * 3
-    for y in range(canvas.h):
-        raw.append(0)  # filter: none
-        raw += canvas.pix[y * stride:(y + 1) * stride]
-    comp = zlib.compress(bytes(raw), 9)
-    png = b"\x89PNG\r\n\x1a\n"
-    png += _chunk(b"IHDR", ihdr)
-    png += _chunk(b"IDAT", comp)
-    png += _chunk(b"IEND", b"")
-    return png
+def rule(draw, x0, y, x1, color=INK, width=2):
+    draw.line([(x0, y), (x1, y)], fill=color, width=width)
 
 
-# ---------------------------------------------------------------------------
-# The front page.
-# ---------------------------------------------------------------------------
-MARGIN = 36
-RIGHT = 988
+def starburst(draw, cx, cy, outer, inner, points, color):
+    pts = []
+    for i in range(points * 2):
+        ang = math.pi * i / points - math.pi / 2
+        r = outer if i % 2 == 0 else inner
+        pts.append((cx + r * math.cos(ang), cy + r * math.sin(ang)))
+    draw.polygon(pts, fill=color)
 
 
-def draw_scene(c, x, y, w, h):
-    """A small scene for the lead story: a school in Kunar beside a depot,
-    with a blast going off at its roof - sky, sun, schoolhouse, explosion,
-    smoke and rubble."""
-    c.fill_rect(x, y, w, h, SKY)
-    # Sun and clouds.
-    c.filled_circle(x + w - 52, y + 34, 22, SUN)
-    c.filled_ellipse(x + 70, y + 34, 46, 12, WHITE)
-    c.filled_ellipse(x + 96, y + 28, 34, 10, WHITE)
-    c.filled_ellipse(x + w - 150, y + 62, 40, 10, WHITE)
-    # Distant hills, kept inside the scene box (the ground, drawn next,
-    # covers their lower halves).
-    c.filled_ellipse(x + 110, y + h - 42, 100, 24, (140, 160, 120))
-    c.filled_ellipse(x + w - 110, y + h - 42, 100, 24, (140, 160, 120))
-    # Ground.
-    ground_y = y + h - 42
-    c.fill_rect(x, ground_y, w, 42, GROUND)
-    c.fill_rect(x, ground_y, w, 3, DARKGREY)
-    # The schoolhouse: brick walls, pitched roof, windows, door.
-    sx, sy = x + 48, ground_y - 66
-    c.fill_rect(sx, sy, 150, 66, BRICK)
-    c.filled_triangle(sx - 10, sy, sx + 75, sy - 30, sx + 160, sy, RED)
-    c.fill_rect(sx + 14, sy + 16, 22, 22, SKY)
-    c.fill_rect(sx + 64, sy + 16, 22, 22, SKY)
-    c.fill_rect(sx + 114, sy + 16, 22, 22, SKY)
-    c.fill_rect(sx + 64, sy + 44, 22, 22, DARKGREY)
-    c.rect(sx + 14, sy + 16, 22, 22, INK, 1)
-    c.rect(sx + 64, sy + 16, 22, 22, INK, 1)
-    c.rect(sx + 114, sy + 16, 22, 22, INK, 1)
-    # A flagpole beside the school.
-    c.fill_rect(sx + 168, ground_y - 96, 3, 96, INK)
-    c.filled_triangle(sx + 171, ground_y - 96, sx + 171, ground_y - 80,
-                      sx + 196, ground_y - 88, RED)
-    # Blast where the depot beside the school goes off.
-    bx, by = x + w - 78, ground_y - 84
-    c.filled_circle(bx, by, 30, ORANGE)
-    c.filled_circle(bx, by, 19, SUN)
-    c.filled_circle(bx, by, 9, WHITE)
-    for dx, dy in ((-40, -16), (36, -26), (-34, 20), (40, 14), (0, -40),
-                   (-12, 34), (22, 32)):
-        c.line(bx, by, bx + dx, by + dy, ORANGE)
-    # Smoke.
-    c.filled_circle(bx - 22, by - 38, 11, LIGHTGREY)
-    c.filled_circle(bx + 4, by - 48, 13, LIGHTGREY)
-    c.filled_circle(bx + 28, by - 38, 10, LIGHTGREY)
-    # Rubble at the foot of the blast.
-    c.filled_triangle(bx - 34, ground_y, bx - 8, ground_y - 16,
-                      bx + 14, ground_y, DARKGREY)
-    c.filled_triangle(bx + 6, ground_y, bx + 28, ground_y - 12,
-                      bx + 46, ground_y, GREY)
-    c.rect(x, y, w, h, INK, 2)
+def draw_lead_scene(draw, x0, y0, x1, y1):
+    """Dusk scene: school building, explosion burst, smoke."""
+    draw.rectangle([x0, y0, x1, y1], fill=SKY_TOP)
+    # horizon glow
+    for i in range(5):
+        band_y = y0 + (y1 - y0) * (0.55 + i * 0.09)
+        draw.rectangle([x0, band_y, x1, band_y + (y1 - y0) * 0.09],
+                       fill=(90 + i * 22, 100 - i * 4, 108 - i * 6))
+    ground = y1 - 34
+    draw.rectangle([x0, ground, x1, y1], fill=(52, 44, 34))
+    # school block, left
+    bx0, bx1 = x0 + 26, x0 + 250
+    by0, by1 = ground - 96, ground
+    draw.rectangle([bx0, by0, bx1, by1], fill=(232, 214, 178))
+    draw.rectangle([bx0 - 8, by0 - 14, bx1 + 8, by0], fill=(140, 44, 36))
+    for wx in range(bx0 + 18, bx1 - 18, 44):
+        draw.rectangle([wx, by0 + 22, wx + 26, by0 + 52], fill=(250, 214, 90))
+    draw.rectangle([bx0 + 104, by0 + 58, bx0 + 146, by1], fill=(90, 52, 30))
+    # small tree
+    tx = x0 + 285
+    draw.rectangle([tx - 3, ground - 46, tx + 3, ground], fill=(70, 50, 26))
+    draw.ellipse([tx - 24, ground - 88, tx + 24, ground - 40], fill=(52, 96, 58))
+    # explosion burst, right of the building
+    ex, ey = x0 + 430, y0 + 74
+    starburst(draw, ex, ey, 62, 30, 12, BURST)
+    starburst(draw, ex, ey, 42, 20, 10, BURST_CORE)
+    draw.ellipse([ex - 13, ey - 13, ex + 13, ey + 13], fill=(255, 240, 180))
+    # smoke puffs
+    for sx, sy, sr in [(ex - 88, ey - 46, 24), (ex - 56, ey - 64, 28),
+                       (ex + 62, ey - 54, 22), (ex + 92, ey - 22, 18)]:
+        draw.ellipse([sx - sr, sy - sr, sx + sr, sy + sr], fill=(120, 116, 108))
+    # debris dots
+    for dx, dy in [(ex - 36, ey + 52), (ex + 26, ey + 60), (ex + 66, ey + 42),
+                   (ex - 74, ey + 32)]:
+        draw.ellipse([dx - 4, dy - 4, dx + 4, dy + 4], fill=(40, 36, 30))
 
 
-def draw_story(c, x, y, width, headline, deck):
-    """Headline (scale 3, bold) plus a short deck (scale 2)."""
-    lines = c.wrap(headline, width, 3)
-    for i, line in enumerate(lines):
-        c.draw_text(line, x, y + i * 26, 3, INK, bold=True)
-    deck_y = y + len(lines) * 26 + 8
-    c.draw_paragraph(deck, x, deck_y, width, 2, INK, line_height=17)
-    return deck_y
+def draw_ballot(draw, cx, cy, s=1.0):
+    """A ballot box with a paper slip going in, scaled by s."""
+    def X(v):
+        return cx + int(v * s)
+    def Y(v):
+        return cy + int(v * s)
+    draw.rectangle([X(-78), Y(-6), X(78), Y(74)], fill=(232, 226, 205),
+                   outline=NAVY, width=3)
+    draw.rectangle([X(-78), Y(-6), X(78), Y(14)], fill=NAVY)
+    draw.rectangle([X(-26), Y(-2), X(26), Y(6)], fill=GOLD)
+    # slip above the slot, tilted
+    slip = [(X(-34), Y(-74)), (X(26), Y(-84)), (X(38), Y(-30)),
+            (X(-22), Y(-20))]
+    draw.polygon(slip, fill=(255, 255, 255), outline=INK)
+    draw.line([(X(-22), Y(-62)), (X(8), Y(-66))], fill=RED, width=4)
+    draw.line([(X(-18), Y(-50)), (X(14), Y(-54))], fill=INK, width=3)
+    draw.line([(X(-14), Y(-38)), (X(18), Y(-42))], fill=INK, width=3)
+    # red tick on the box front
+    draw.line([(X(-34), Y(34)), (X(-12), Y(54)), (X(34), Y(20))],
+              fill=RED, width=6)
 
 
-def build_page():
-    c = Canvas(W, H, PAPER)
-    c.rect(8, 8, W - 16, H - 16, INK, 3)
+def draw_drones(draw, x0, y0, x1, y1):
+    """Night sky with small drone silhouettes and flak bursts.
 
-    # Masthead.
-    c.draw_text_centred("THE WORLD TODAY", W // 2, 26, 7, INK, bold=True)
-    c.hline(MARGIN, RIGHT, 88, RED, 4)
-    c.draw_text_centred("SATURDAY, 28 NOVEMBER 2026", W // 2, 100, 3, INK,
-                        bold=True)
-    c.hline(MARGIN, RIGHT, 128, INK, 2)
+    All marks stay inside the strip (y0..y1): drones near the middle,
+    bursts small and clear of the strip's bottom edge.
+    """
+    h = y1 - y0
+    draw.rectangle([x0, y0, x1, y1], fill=(16, 22, 44))
+    for sx, sy in [(x0 + 40, y0 + 8), (x0 + 150, y0 + 14), (x0 + 260, y0 + 7),
+                   (x0 + 330, y0 + 16), (x0 + 90, y0 + 20), (x0 + 300, y0 + 22)]:
+        draw.ellipse([sx - 2, sy - 2, sx + 2, sy + 2], fill=(240, 236, 210))
+    for dx, dy, s in [(x0 + 80, y0 + h // 2, 11), (x0 + 210, y0 + h // 3, 13),
+                      (x0 + 320, y0 + h // 2 + 4, 10)]:
+        draw.line([(dx - s, dy), (dx + s, dy)], fill=(200, 200, 200), width=3)
+        draw.line([(dx, dy - 4), (dx, dy + 4)], fill=(200, 200, 200), width=3)
+        draw.ellipse([dx - 4, dy - 4, dx + 4, dy + 4], fill=(120, 120, 120))
+        draw.ellipse([dx - s - 5, dy - 3, dx - s + 5, dy + 3],
+                     fill=(160, 160, 160))
+        draw.ellipse([dx + s - 5, dy - 3, dx + s + 5, dy + 3],
+                     fill=(160, 160, 160))
+    for bx, by, r in [(x0 + 160, y0 + h - 12, 10), (x0 + 280, y0 + 14, 8)]:
+        starburst(draw, bx, by, r, r // 2, 8, (255, 190, 90))
+    draw.rectangle([x0, y1 - 8, x1, y1], fill=(30, 34, 40))
 
-    # ---- Lead story -------------------------------------------------------
-    lead_x = MARGIN
-    lead_w = 560
-    c.draw_text("LEAD STORY", lead_x, 144, 2, RED, bold=True)
-    c.draw_text("BLAST BESIDE", lead_x, 168, 4, INK, bold=True)
-    c.draw_text("AFGHAN SCHOOL", lead_x, 202, 4, INK, bold=True)
-    c.draw_text("KILLS 10", lead_x, 236, 4, RED, bold=True)
-    n_lead = c.draw_paragraph(
-        "A blast at a depot of mining explosives beside a school in "
-        "Asadabad, Kunar, kills 10 people, most of them students, and "
-        "wounds 110.",
-        lead_x, 274, lead_w, 2, INK, line_height=16)
-    c.draw_text("REPORTED 28 NOV - AP, REUTERS", lead_x,
-                274 + n_lead * 16 + 8, 2, RED, bold=True)
 
-    # Lead scene on the right.
-    draw_scene(c, 628, 144, 360, 176)
-    c.draw_text("BLAST BESIDE SCHOOL IN KUNAR", 628, 328, 2, INK)
+def masthead(draw):
+    draw.rectangle([0, 0, W, 118], fill=NAVY)
+    draw.text((W // 2, 14), "THE WORLD TODAY", font=SERIF_BIG,
+              fill=(250, 247, 236), anchor="ma")
+    draw.text((W // 2, 88), "SATURDAY, 28 NOVEMBER 2026",
+              font=SANS_BOLD, fill=GOLD, anchor="ma")
+    draw.text((36, 88), "ONE DAY", font=SANS_BOLD_SM, fill=(200, 205, 220))
+    draw.text((988, 88), "ONE PAGE", font=SANS_BOLD_SM, fill=(200, 205, 220),
+              anchor="ra")
+    rule(draw, 0, 122, W, RED, 5)
 
-    c.hline(MARGIN, RIGHT, 352, INK, 2)
 
-    # ---- Secondary stories, two columns, two rows ------------------------
-    col_w = 464
-    left_x = MARGIN
-    right_x = 524
-    c.vline(512, 368, 636, INK, 1)
-    c.hline(MARGIN, RIGHT, 500, INK, 1)
+def lead_story(draw):
+    x0, x1 = 36, 668
+    y = 140
+    draw.text((x0, y), "AFGHANISTAN  •  LEAD STORY", font=KICKER, fill=RED)
+    y += 24
+    y = para(draw, x0, y,
+             "Blast beside school kills seven pupils",
+             SERIF_HEAD, x1 - x0, 40)
+    y += 4
+    draw_lead_scene(draw, x0, y, x1, y + 150)
+    y += 150
+    draw.text((x0, y + 6),
+              "A depot blast in Asadabad, Kunar — drawn scene, not a photo.",
+              font=CAPTION, fill=GREY)
+    y += 28
+    y = para(draw, x0, y,
+             "An explosion at a depot storing mining explosives beside a "
+             "middle school in Asadabad killed seven students on Saturday "
+             "morning and injured up to 99 people. Officials blamed "
+             "negligence; the toll may rise.",
+             SANS, x1 - x0, 23)
+    return y
 
-    draw_story(c, left_x, 368, col_w, "RUSSIA CLAIMS 1,246 DRONES DOWNED",
-               "Moscow says its air defences shot down a record 1,246 "
-               "Ukrainian drones overnight. Kyiv proposes a Black Sea "
-               "ceasefire; Moscow has not replied.")
-    draw_story(c, right_x, 368, col_w, "HOUTHI MISSILE AT RIYADH",
-               "Saudi air defences intercept a Houthi cruise missile aimed "
-               "at Riyadh, the third weapon type fired at the kingdom in "
-               "72 hours.")
-    draw_story(c, left_x, 516, col_w, "TAIWAN VOTES",
-               "Taiwan's opposition Kuomintang holds Taipei and New Taipei "
-               "in local elections as China sends 33 warplanes and eight "
-               "warships around the island.")
-    draw_story(c, right_x, 516, col_w, "VICTORIA SWINGS RIGHT",
-               "Australia's conservatives win a landslide in Victoria's "
-               "state election, ending 12 years of Labor government.")
 
-    c.hline(MARGIN, RIGHT, 652, INK, 2)
-
-    # ---- US disables ship in the Iran blockade ----------------------------
-    c.draw_text("US DISABLES SHIP IN IRAN BLOCKADE",
-                MARGIN, 668, 3, INK, bold=True)
-    c.draw_paragraph(
-        "US forces strike the Palau-flagged Pacific Archer after warnings, "
-        "disabling its propulsion as it tries to breach the blockade of "
-        "Iran's ports. In Gaza, an Israeli strike kills two MSF staff.",
-        MARGIN, 700, RIGHT - MARGIN, 2, INK, line_height=17)
-
-    c.hline(MARGIN, RIGHT, 748, INK, 2)
-
-    # ---- In brief ----------------------------------------------------------
-    c.draw_text("IN BRIEF", MARGIN, 762, 3, RED, bold=True)
-    briefs = [
-        "Myanmar airstrike on a wedding venue kills about 20, witnesses "
-        "say.",
-        "Tribunal rejects Argentina's bid to halt Falklands oil drilling.",
-        "Netanyahu offers rotating premiership to opposition leader "
-        "Eisenkot.",
-        "Germany passes a record 556bn euro budget for 2027.",
-        "Kenya cult leader Mackenzie guilty of manslaughter of 123 "
-        "followers.",
-        "Peru helicopter crash kills eight in the VRAEM valley.",
+def in_brief(draw):
+    x0, x1 = 692, 988
+    y0 = 140
+    draw.rectangle([x0, y0, x1, y0 + 34], fill=NAVY)
+    draw.text((x0 + 12, y0 + 7), "IN BRIEF", font=SANS_BOLD, fill=(250, 247, 236))
+    items = [
+        ("GAZA", "Israeli strike kills two MSF staff outside a Gaza City "
+         "clinic; 17 MSF staff now dead in Gaza."),
+        ("RIYADH", "Saudi defences destroy a Houthi cruise missile aimed "
+         "at Riyadh."),
+        ("SPAIN", "Spain votes Sunday in a snap election; the PP leads "
+         "final polls."),
+        ("PERU", "Helicopter crash in the VRAEM valley kills eight; the "
+         "pilot survives."),
     ]
-    row_ys = (798, 856, 914)
-    for i, item in enumerate(briefs):
-        bx = MARGIN if i % 2 == 0 else 524
-        by = row_ys[i // 2]
-        c.draw_text("•", bx, by, 2, RED, bold=True)
-        c.draw_paragraph(item, bx + 20, by, 444, 2, INK, line_height=17)
+    y = y0 + 46
+    for tag, body in items:
+        draw.rectangle([x0, y + 4, x0 + 10, y + 14], fill=RED)
+        draw.text((x0 + 18, y), tag, font=SANS_BOLD, fill=NAVY)
+        y += 21
+        y = para(draw, x0 + 18, y, body, SANS_SMALL, x1 - x0 - 18, 19)
+        y += 10
+        if tag != "PERU":
+            rule(draw, x0, y, x1, LINE, 1)
+            y += 10
+    draw.rectangle([x0, y0, x1, y], outline=NAVY, width=2)
+    return y
 
-    # ---- Footer ------------------------------------------------------------
-    c.hline(MARGIN, RIGHT, 972, INK, 1)
-    c.draw_text_centred("ALL STORIES AS REPORTED ON 28 NOVEMBER 2026",
-                        W // 2, 984, 2, INK)
-    return c
+
+def middle_cards(draw):
+    y0 = 578
+    card_w = 464
+    card_h = 222
+    # --- Taiwan card (left): ballot drawing left, text right ---
+    x0 = 36
+    draw.rectangle([x0, y0, x0 + card_w, y0 + card_h], fill=(255, 252, 240),
+                   outline=NAVY, width=2)
+    draw.text((x0 + 16, y0 + 12), "TAIWAN VOTES", font=SERIF_CARD, fill=NAVY)
+    draw.text((x0 + 16, y0 + 44), "Local elections  •  Nuclear referendum",
+              font=SANS_BOLD_SM, fill=RED)
+    draw_ballot(draw, x0 + 86, y0 + 150, 0.72)
+    para(draw, x0 + 176, y0 + 74,
+         "Voters in 22 cities and counties elect mayors and councils and "
+         "vote on reversing the nuclear-free policy, as China sends 33 "
+         "warplanes and 8 warships around the island.",
+         SANS_SMALL, card_w - 192, 19)
+    # --- Drone war card (right): night sky strip, text below ---
+    x0 = 524
+    draw.rectangle([x0, y0, x0 + card_w, y0 + card_h], fill=(255, 252, 240),
+                   outline=NAVY, width=2)
+    draw.text((x0 + 16, y0 + 12), "RECORD NIGHT OF DRONES",
+              font=SERIF_CARD, fill=NAVY)
+    draw.text((x0 + 16, y0 + 44), "Russia–Ukraine  •  Black Sea",
+              font=SANS_BOLD_SM, fill=RED)
+    draw_drones(draw, x0 + 16, y0 + 70, x0 + card_w - 16, y0 + 132)
+    para(draw, x0 + 16, y0 + 142,
+         "Russia says its defences shot down 1,246 Ukrainian drones "
+         "overnight — a record claim, unverified. Kyiv says Russia launched "
+         "162, and proposes a Black Sea ceasefire; Moscow has not replied.",
+         SANS_SMALL, card_w - 32, 19)
+
+
+def bottom_row(draw):
+    y0 = 816
+    cols = [
+        ("VICTORIA, AUSTRALIA",
+         "Conservatives win a landslide in the state election, ending 12 "
+         "years of Labor government."),
+        ("GERMANY",
+         "Bundestag passes a record €556 billion budget for 2027, with "
+         "€210 billion in new borrowing."),
+        ("KENYA",
+         "Doomsday cult leader Paul Mackenzie is found guilty of the "
+         "manslaughter of 123 followers."),
+        ("SOUTH SUDAN",
+         "Voter registration closes for the first general elections since "
+         "independence; polling is set for 11 February."),
+    ]
+    cw = 224
+    for i, (tag, body) in enumerate(cols):
+        x0 = 36 + i * (cw + 18)
+        draw.rectangle([x0, y0, x0 + cw, y0 + 6], fill=RED)
+        draw.text((x0, y0 + 16), tag, font=SANS_BOLD, fill=NAVY)
+        para(draw, x0, y0 + 40, body, SANS_SMALL, cw, 19)
+
+
+def footer(draw):
+    draw.rectangle([0, 948, W, H], fill=NAVY)
+    draw.text((W // 2, 966),
+              "MARKETS  •  S&P 500 +1.60%   Nasdaq +2.31%   Brent $90.84 −3.98%   "
+              "Gold $3,668.50 +3.75%",
+              font=TICKER, fill=(250, 247, 236), anchor="ma")
 
 
 def main():
+    img = Image.new("RGB", (W, H), PAPER)
+    draw = ImageDraw.Draw(img)
+    masthead(draw)
+    lead_story(draw)
+    in_brief(draw)
+    rule(draw, 36, 566, 988, LINE, 1)
+    middle_cards(draw)
+    bottom_row(draw)
+    footer(draw)
     out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
     os.makedirs(out_dir, exist_ok=True)
-    canvas = build_page()
-    data = encode_png(canvas)
-    path = os.path.join(out_dir, "entry.png")
-    with open(path, "wb") as f:
-        f.write(data)
-    os.chmod(path, 0o644)
-    print("wrote %s (%d bytes)" % (path, len(data)))
+    img.save(os.path.join(out_dir, "entry.png"), format="PNG")
 
 
 if __name__ == "__main__":
